@@ -6,6 +6,7 @@ from flask import Flask, request, redirect, render_template, url_for
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 from urllib.parse import quote
+from contextlib import closing
 
 
 app = Flask(__name__)
@@ -1084,6 +1085,131 @@ def bulk_add_email():
         error_message=error_message
     )
 
+@app.route("/bulk-add-replacement", methods=["GET", "POST"])
+def bulk_add_replacement():
+
+    if request.args.get("key") != ADMIN_KEY:
+        return "Unauthorized", 403
+
+    results = []
+    error_message = ""
+
+    if request.method == "POST":
+
+        bulk_text = request.form.get("bulk_text", "").strip()
+
+        if not bulk_text:
+            error_message = "Please enter replacement accounts."
+
+        for line_no, line in enumerate(bulk_text.splitlines(), 1):
+
+            if not line.strip():
+                continue
+
+            parts = line.strip().split(maxsplit=3)
+
+            result = {
+                "line": line_no,
+                "old_email": "-",
+                "new_email": "-",
+                "status": "Failed",
+                "reason": ""
+            }
+
+            if (
+                len(parts) != 4
+                or parts[1] != "换"
+                or "@" not in parts[0]
+                or "@" not in parts[2]
+            ):
+                result["reason"] = "Invalid format"
+                results.append(result)
+                continue
+
+            old_email, _, new_email, new_password = parts
+
+            result["old_email"] = old_email
+            result["new_email"] = new_email
+
+            try:
+                with closing(db()) as conn, conn:
+                    with conn.cursor(
+                        cursor_factory=RealDictCursor
+                    ) as cur:
+
+                        # 查找对应的原始账号
+                        cur.execute("""
+                            SELECT id, email, expiry_date
+                            FROM email_accounts
+                            WHERE LOWER(email) = LOWER(%s)
+                            AND parent_id IS NULL
+                            ORDER BY id
+                            FOR UPDATE;
+                        """, (old_email,))
+
+                        parents = cur.fetchall()
+
+                        if not parents:
+                            raise ValueError("Parent email not found")
+
+                        if len(parents) > 1:
+                            raise ValueError("Multiple parent emails found")
+
+                        parent = parents[0]
+
+                        if old_email.lower() == new_email.lower():
+                            raise ValueError("Same email as parent")
+
+                        # 防止重复添加 replacement
+                        cur.execute("""
+                            SELECT id
+                            FROM email_accounts
+                            WHERE parent_id = %s
+                            AND LOWER(email) = LOWER(%s);
+                        """, (parent["id"], new_email))
+
+                        if cur.fetchone():
+                            raise ValueError("Replacement already exists")
+
+                        # 使用原本 Add Replacement 的储存逻辑
+                        cur.execute("""
+                            INSERT INTO email_accounts (
+                                email,
+                                password,
+                                parent_id,
+                                created_at,
+                                expiry_date
+                            )
+                            VALUES (%s, %s, %s, %s, %s);
+                        """, (
+                            new_email,
+                            new_password,
+                            parent["id"],
+                            malaysia_now().replace(tzinfo=None),
+                            parent["expiry_date"]
+                        ))
+
+                result["status"] = "Success"
+                result["reason"] = "Replacement added"
+
+            except ValueError as e:
+                result["reason"] = str(e)
+
+            except Exception:
+                result["reason"] = "Database error"
+                app.logger.exception(
+                    "Bulk replacement failed at line %s",
+                    line_no
+                )
+
+            results.append(result)
+
+    return render_template(
+        "bulk_add_replacement.html",
+        results=results,
+        error_message=error_message,
+        admin_key=ADMIN_KEY
+    )
 
 @app.route("/add-replacement", methods=["GET", "POST"])
 def add_replacement():
