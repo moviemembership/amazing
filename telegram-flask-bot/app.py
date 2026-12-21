@@ -1088,9 +1088,6 @@ def bulk_add_email():
 @app.route("/bulk-add-replacement", methods=["GET", "POST"])
 def bulk_add_replacement():
 
-    if request.args.get("key") != ADMIN_KEY:
-        return "Unauthorized", 403
-
     results = []
     error_message = ""
 
