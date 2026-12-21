@@ -1,45 +1,33 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
+{% extends "base.html" %}
 
-    <meta name="viewport"
-          content="width=device-width, initial-scale=1">
+{% block title %}Bulk Add Replacement{% endblock %}
+{% block body_class %}email-manager-page{% endblock %}
 
-    <title>Bulk Add Replacement</title>
-
-    <link rel="stylesheet"
-          href="{{ url_for('static', filename='admin.css') }}">
-</head>
-
-<body>
+{% block content %}
 
 <main class="narrow-shell"
       style="width: min(1180px, calc(100% - 28px));">
 
-    <header class="page-header">
+    <section class="panel soft-panel">
 
-        <div>
-            <h1>Bulk Add Replacement</h1>
-            <p>Add multiple replacements at once.</p>
-        </div>
+        <span class="eyebrow">Account Library</span>
 
-        <div class="header-actions">
+        <h1>Bulk Add Replacement</h1>
 
-            <a href="{{ url_for('email_list') }}"
-               class="button button-secondary">
-                Back to Email List
-            </a>
+        <p class="muted">
+            Add multiple replacements based on their original email.
+            Each replacement inherits its parent account's expiry date.
+        </p>
 
-        </div>
-
-    </header>
-
-    <section class="panel">
+        {% if error_message %}
+            <div class="alert alert-error">
+                {{ error_message }}
+            </div>
+        {% endif %}
 
         <form method="POST"
               action="{{ url_for('bulk_add_replacement') }}"
-              class="form-stack">
+              class="form-stack form-space">
 
             <label>
                 Replacement Accounts
@@ -47,28 +35,31 @@
                 <textarea
                     name="bulk_text"
                     class="bulk-textarea"
-                    rows="10"
-                    placeholder="old@email.com 换 new@email.com Password"
+                    placeholder="old@email.com 换 new@email.com Password&#10;old2@email.com 换 new2@email.com Password"
                     required
                 ></textarea>
 
             </label>
 
+            <p class="field-help">
+                Format: Old Email 换 New Email Password.
+                One replacement per line.
+            </p>
+
             <div class="form-actions">
 
-                <button type="submit" class="button">
-                    + Add Replacements
+                <a class="button button-secondary"
+                   href="{{ url_for('email_list') }}">
+                    Back
+                </a>
+
+                <button class="button" type="submit">
+                    Add Replacements
                 </button>
 
             </div>
 
         </form>
-
-        {% if error_message %}
-            <div class="alert alert-error">
-                {{ error_message }}
-            </div>
-        {% endif %}
 
     </section>
 
@@ -78,21 +69,25 @@
 
             <div class="stat-card">
                 <span>Success</span>
+
                 <strong style="color: #35684a;">
                     {{ results|selectattr('status', 'equalto', 'Success')|list|length }}
                 </strong>
+
             </div>
 
             <div class="stat-card">
                 <span>Failed</span>
+
                 <strong style="color: #ba5765;">
                     {{ results|selectattr('status', 'equalto', 'Failed')|list|length }}
                 </strong>
+
             </div>
 
         </section>
 
-        <section class="panel">
+        <section class="panel soft-panel">
 
             <div class="panel-heading">
 
@@ -164,5 +159,4 @@
 
 </main>
 
-</body>
-</html>
+{% endblock %}
