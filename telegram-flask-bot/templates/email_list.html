@@ -87,6 +87,11 @@
                 + Add Replacement
             </a>
 
+                <a href="{{ url_for('bulk_add_replacement', key=request.args.get('key', '')) }}"
+   class="btn btn-primary">
+    Bulk Add Replacement
+</a>
+
             <a
                 class="button"
                 href="{{ url_for('bulk_add_email') }}"
