@@ -45,7 +45,7 @@
 
         <h3>Bulk Add Replacement</h3>
 
-        <a href="{{ url_for('email_list', key=admin_key) }}"
+        <a href="{{ url_for('email_list') }}"
            class="btn btn-outline-secondary">
             Back to Email List
         </a>
@@ -61,7 +61,7 @@
         {% endif %}
 
         <form method="POST"
-              action="{{ url_for('bulk_add_replacement', key=admin_key) }}">
+              action="{{ url_for('bulk_add_replacement') }}"
 
             <textarea
                 name="bulk_text"
