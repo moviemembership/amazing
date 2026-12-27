@@ -35,6 +35,28 @@
                 Format: email----password----profile
             </p>
 
+            <form id="stock-generator" class="form-stack">
+                <label for="stock-credentials">Add profiles 1–5</label>
+                <p id="stock-credentials-help" class="muted">
+                    Paste an email and password separated by a tab or spaces.
+                    Use one account per line. Generated profiles are appended below;
+                    click Update Accounts to save.
+                </p>
+                <textarea
+                    id="stock-credentials"
+                    placeholder="email@example.com&#9;password"
+                    aria-describedby="stock-credentials-help stock-generator-status"
+                    autocomplete="off"
+                    autocapitalize="off"
+                    spellcheck="false"
+                    required
+                ></textarea>
+                <button class="button button-secondary" type="submit">
+                    Add profiles to stock
+                </button>
+                <p id="stock-generator-status" class="muted" role="status" aria-live="polite"></p>
+            </form>
+
             <form method="POST">
                 <input
                     type="hidden"
@@ -43,6 +65,7 @@
                 >
 
                 <textarea
+                    id="stock-accounts"
                     name="accounts"
                     class="large-textarea"
                 >{{ account_text }}</textarea>
@@ -313,6 +336,7 @@
 {% endblock %}
 
 {% block scripts %}
+<script src="{{ url_for('static', filename='js/stock_generator.js') }}"></script>
 <script>
 function selectAllOrders() {
     document.querySelectorAll(
