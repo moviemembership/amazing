@@ -82,6 +82,11 @@ def register_mailbox(app, db):
                 cur.execute("""CREATE TABLE IF NOT EXISTS gmail_alias (
                     alias text PRIMARY KEY, account integer NOT NULL
                     REFERENCES gmail_connection(id) ON DELETE CASCADE, batch text NOT NULL)""")
+                # History survives alias deletion, edits and account reconnection.
+                cur.execute("CREATE TABLE IF NOT EXISTS gmail_alias_history (alias text PRIMARY KEY)")
+                cur.execute("""INSERT INTO gmail_alias_history(alias)
+                               SELECT lower(alias) FROM gmail_alias WHERE true
+                               ON CONFLICT(alias) DO NOTHING""")
                 cur.execute("""CREATE TABLE IF NOT EXISTS gmail_server_key (
                     id integer PRIMARY KEY CHECK(id=1), key_hash text NOT NULL)""")
                 cur.execute("""CREATE TABLE IF NOT EXISTS gmail_share (
@@ -174,12 +179,17 @@ def register_mailbox(app, db):
         with closing(db()) as conn, conn, conn.cursor() as cur:
             for account, address, _ in accounts:
                 name, domain = address.lower().split("@")
-                start = secrets.randbelow(100000)
-                for offset in range(100000):
-                    alias = f"{name}+{(start+offset)%100000:05d}@{domain}"
-                    cur.execute("""INSERT INTO gmail_alias VALUES(%s,%s,%s)
-                                ON CONFLICT(alias) DO NOTHING""", (alias, account, batch))
+                # Draw without replacement, reserving each candidate atomically.
+                swaps = {}
+                for remaining in range(100000, 0, -1):
+                    index = secrets.randbelow(remaining)
+                    tag = swaps.get(index, index)
+                    swaps[index] = swaps.get(remaining - 1, remaining - 1)
+                    alias = f"{name}+{tag:05d}@{domain}"
+                    cur.execute("""INSERT INTO gmail_alias_history(alias) VALUES(%s)
+                                   ON CONFLICT(alias) DO NOTHING""", (alias,))
                     if cur.rowcount:
+                        cur.execute("INSERT INTO gmail_alias VALUES(%s,%s,%s)", (alias, account, batch))
                         break
                 else:
                     conn.rollback()
@@ -244,6 +254,11 @@ def register_mailbox(app, db):
                                 ON CONFLICT(alias) DO NOTHING""", (new, old, current[0]))
                             if not cur.rowcount:
                                 return "Alias already exists or has changed. Go back and try another tag.", 409
+                            cur.execute("""INSERT INTO gmail_alias_history(alias) VALUES(%s)
+                                           ON CONFLICT(alias) DO NOTHING""", (new,))
+                            if not cur.rowcount:
+                                conn.rollback()
+                                return "This alias was used before. Choose another five-digit tag.", 409
                             cur.execute("DELETE FROM gmail_alias WHERE account=%s AND alias=%s", (current[0],old))
                 return redirect(url_for("mail.dashboard", _anchor="aliases"))
             if action in ("lookup", "remove", "assign") and not address:
