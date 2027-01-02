@@ -78,6 +78,8 @@ def register_mailbox(app, db):
                 cur.execute("""CREATE TABLE IF NOT EXISTS gmail_connection (
                     id integer PRIMARY KEY, address text NOT NULL,
                     credential text NOT NULL, key_hash text)""")
+                cur.execute("""CREATE TABLE IF NOT EXISTS gmail_server_key (
+                    id integer PRIMARY KEY CHECK(id=1), key_hash text NOT NULL)""")
                 cur.execute("""CREATE TABLE IF NOT EXISTS gmail_share (
                     id integer PRIMARY KEY REFERENCES gmail_connection(id) ON DELETE CASCADE,
                     token_hash text NOT NULL, snapshot text NOT NULL)""")
@@ -176,7 +178,7 @@ def register_mailbox(app, db):
         except InvalidToken:
             return render_template("mailbox.html")
         state = value[64:]
-        key = None
+        key = server_key = None
         accounts = sql("SELECT id,address,key_hash IS NOT NULL FROM gmail_connection ORDER BY lower(address)", many=True)
         selected = request.form.get("account", str(accounts[0][0]) if len(accounts)==1 else "")
         current = next((a for a in accounts if str(a[0]) == selected), None)
@@ -208,7 +210,13 @@ def register_mailbox(app, db):
                 action = "inbox"
             else:
                 search = normalize(request.form.get("search"))
-            if action not in ("connect", "logout") and not current:
+            if action == "server_rotate":
+                server_key = secrets.token_urlsafe(32)
+                sql("""INSERT INTO gmail_server_key VALUES(1,%s)
+                       ON CONFLICT(id) DO UPDATE SET key_hash=excluded.key_hash""", (digest(server_key),))
+            if action == "server_revoke":
+                sql("DELETE FROM gmail_server_key")
+            if action not in ("connect", "logout", "server_rotate", "server_revoke") and not current:
                 return "Choose a connected Gmail account.", 400
             if current:
                 account_id = current[0]
@@ -285,6 +293,7 @@ def register_mailbox(app, db):
                 (secrets.randbelow(2147483646)+2, address, encrypted))
             return session(redirect(url_for("mail.dashboard")))
         return render_template("mailbox.html", csrf=state, accounts=accounts, key=key, selected=selected,
+                               server_key=server_key, active_server=sql("SELECT id FROM gmail_server_key"),
                                endpoint=cfg["REDIRECT_URI"].split("/admin/mailbox")[0]+"/api/mailbox/messages")
 
     @mail.get("/api/mailbox/messages")
@@ -292,11 +301,24 @@ def register_mailbox(app, db):
         auth = request.authorization
         if not auth or auth.type != "bearer" or not auth.token:
             return {"error": "Bearer key required"}, 401
-        row = sql("SELECT credential,key_hash,address FROM gmail_connection WHERE key_hash=%s", (digest(auth.token),))
-        if row and "mailbox" in request.args and normalize(request.args["mailbox"]) != row[2].lower():
-            return {"error": "Key does not belong to this mailbox"}, 403
-        if not row or not row[1] or not secrets.compare_digest(row[1], digest(auth.token)):
-            return {"error": "Invalid key"}, 401
+        # Legacy mailbox= and email= are equivalent. Reject ambiguous selectors.
+        selectors = request.args.getlist("email") + request.args.getlist("mailbox")
+        address = normalize(selectors[0]) if selectors else ""
+        if len(selectors) > 1 or (selectors and not address):
+            return {"error": "Specify one valid email address"}, 400
+        token_hash = digest(auth.token)
+        if sql("SELECT id FROM gmail_server_key WHERE key_hash=%s", (token_hash,)):
+            if not address:
+                return {"error": "email is required for the server key"}, 400
+            row = sql("SELECT credential FROM gmail_connection WHERE lower(address)=%s", (address,))
+            if not row:
+                return {"error": "Mailbox not connected"}, 404
+        else:
+            row = sql("SELECT credential,address FROM gmail_connection WHERE key_hash=%s", (token_hash,))
+            if not row:
+                return {"error": "Invalid key"}, 401
+            if address and address != row[1].lower():
+                return {"error": "Key does not belong to this mailbox"}, 403
         count = request.args.get("num", "10")
         if count not in {str(i) for i in range(1, 21)} or request.args.get("htmlOut","0") not in ("0","1"):
             return {"error": "Use num=1 to 20 and htmlOut=0 or 1"}, 400
