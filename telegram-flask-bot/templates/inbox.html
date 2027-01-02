@@ -51,9 +51,14 @@ details details{margin-top:12px;color:#2456a1}details details pre{color:#182841}
 <article>
 {% if csrf and not lookup %}<label><input form="share" type="checkbox" name="selected" value="{{ m.id }}"> Select for sharing</label>{% endif %}
 <details><summary><strong>{{ m.subject or '(No subject)' }}</strong><span>{{ m.from }} · {{ m.date }}</span></summary>
+{% if csrf and m.html %}
+<iframe title="Email preview" loading="lazy" sandbox referrerpolicy="no-referrer" srcdoc="&lt;meta http-equiv='Content-Security-Policy' content=&quot;default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'&quot;&gt;{{ m.html|e }}"></iframe>
+<details><summary>HTML preview</summary><pre>{{ m.html|e }}</pre></details>
+{% else %}
 {% if m.text %}<pre>{{ m.text }}</pre>{% endif %}
 {% if m.html %}<details {{ 'open' if not m.text else '' }}><summary>HTML preview</summary>
 <iframe title="Email preview" loading="lazy" sandbox referrerpolicy="no-referrer" srcdoc="&lt;meta http-equiv='Content-Security-Policy' content=&quot;default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'&quot;&gt;{{ m.html|e }}"></iframe></details>{% endif %}
+{% endif %}
 <details><summary>JSON</summary><pre>{{ m|tojson(indent=2) }}</pre></details>
 </details></article>
 {% else %}<article>No messages in this inbox.</article>{% endfor %}
