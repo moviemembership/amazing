@@ -7,6 +7,7 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 from urllib.parse import quote
 from contextlib import closing
+from gmail_api import register_mailbox
 
 
 app = Flask(__name__)
@@ -2495,3 +2496,6 @@ def edit_email(email_id):
         account=account,
         error_message=error_message
     )
+
+
+register_mailbox(app, db)
