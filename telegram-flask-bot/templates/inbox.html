@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MovieMembership | Mail</title>
+<style>
+*{box-sizing:border-box}body{background:#f3f6fb;color:#182841;font:16px/1.5 system-ui;margin:0}
+main{max-width:930px;margin:auto;padding:36px 16px}h1{margin:6px 0 18px}small,a{color:#2456a1}
+nav,form.bar,header{display:flex;align-items:center;gap:12px;flex-wrap:wrap;justify-content:space-between}
+button{border:0;background:#174ca6;color:white;font:inherit;padding:9px 15px;border-radius:9px;cursor:pointer}
+article,aside{background:white;border:1px solid #dce4ef;border-radius:13px;padding:16px;margin:10px 0;overflow-wrap:anywhere}
+aside{background:#def6ee}summary{cursor:pointer}summary strong{margin-left:6px}
+summary span{display:block;margin-left:23px;color:#51617a;font-size:14px}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f5f8fc;padding:14px}
+iframe{width:100%;height:460px;border:1px solid #dae2ec;background:white}
+input[type=url]{width:100%;font:inherit;padding:10px}input[type=checkbox]{width:18px;height:18px;vertical-align:middle}
+details details{margin-top:12px;color:#2456a1}details details pre{color:#182841}
+</style></head><body><main>
+<small>MOVIEMEMBERSHIP / MAIL</small>
+{% if landing %}
+<h1>Shared messages</h1>
+<form method="post"><input name="token" type="hidden"><button>Open messages</button></form>
+<script>document.querySelector('[name=token]').value=location.hash.slice(1)</script>
+{% else %}
+<header><h1>{{ lookup or search or customer or ('Inbox' if csrf else 'Shared messages') }}</h1>
+{% if csrf %}<a href="{{ url_for('mail.dashboard') }}">Mailbox settings</a>
+<form method="post"><input type="hidden" name="csrf" value="{{ csrf }}">
+<input type="hidden" name="search" value="{{ search }}">
+<button name="action" value="inbox">{{ 'Open full inbox' if lookup else 'Refresh' }}</button></form>{% endif %}</header>
+{% if customer %}<a href="/mailbox">Back to login</a>{% endif %}
+{% if lookup %}<aside>
+{% if issued %}<strong>Customer access created</strong><p>Save this mailbox password now. Give it only to the customer.</p>
+<code>{{ issued }}</code><p>Login at <a href="/mailbox">/mailbox</a></p>{% endif %}
+<p>Only these saved messages are available to this customer.</p>
+<form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="email" value="{{ lookup }}"><button name="action" value="remove">Revoke customer access</button></form></aside>{% endif %}
+{% if link %}<aside><strong>Link ready · expires in 15 minutes</strong>
+<input aria-label="Share link" type="url" readonly value="{{ link }}" onclick="this.select()">
+<button onclick="navigator.clipboard.writeText(this.previousElementSibling.value).then(()=>this.textContent='Copied')">Copy link</button></aside>{% endif %}
+{% if csrf and not lookup %}
+<aside><strong>Give a customer access</strong>
+<p>Select messages below and enter the customer email. This replaces their previous selection and password. Future mail stays private until you assign it.</p>
+<form method="post" id="assign" class="bar">
+<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="search" value="{{ search }}">
+<input style="padding:10px;font:inherit" type="email" name="email" placeholder="Customer email" value="{{ search }}" required>
+<button name="action" value="assign" disabled id="issue">Create customer password</button></form></aside>
+<p>Anyone with the link can read the full selected messages, including quoted history, for 15 minutes. Check for private details before sharing. A new link replaces the previous one.</p>
+<form class="bar" method="post" id="share"><input type="hidden" name="search" value="{{ search }}"><input type="hidden" name="csrf" value="{{ csrf }}">
+<button name="action" value="share" disabled id="create">Create share link</button>
+<button name="action" value="unshare">Revoke share link</button></form>
+{% endif %}
+{% for m in messages %}
+<article>
+{% if csrf and not lookup %}<label><input form="share" type="checkbox" name="selected" value="{{ m.id }}"> Select for sharing</label>{% endif %}
+<details><summary><strong>{{ m.subject or '(No subject)' }}</strong><span>{{ m.from }} · {{ m.date }}</span></summary>
+{% if m.text %}<pre>{{ m.text }}</pre>{% endif %}
+{% if m.html %}<details {{ 'open' if not m.text else '' }}><summary>HTML preview</summary>
+<iframe title="Email preview" loading="lazy" sandbox referrerpolicy="no-referrer" srcdoc="&lt;meta http-equiv='Content-Security-Policy' content=&quot;default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'&quot;&gt;{{ m.html|e }}"></iframe></details>{% endif %}
+<details><summary>JSON</summary><pre>{{ m|tojson(indent=2) }}</pre></details>
+</details></article>
+{% else %}<article>No messages in this inbox.</article>{% endfor %}
+{% if csrf and not lookup %}<script>
+document.getElementById('assign').onsubmit=function(){
+ this.querySelectorAll('[name=selected]').forEach(el=>el.remove());
+ document.querySelectorAll('input:checked').forEach(el=>{
+ const copy=document.createElement('input');copy.type='hidden';copy.name='selected';copy.value=el.value;this.append(copy);
+ });
+};
+document.addEventListener('change',()=>{
+ const n=document.querySelectorAll('input:checked').length;
+ const b=document.getElementById('create');
+ document.getElementById('issue').disabled=!n; b.disabled=!n;b.textContent=n?'Create link for '+n+' selected':'Create share link';
+});
+</script>{% endif %}
+{% endif %}</main></body></html>

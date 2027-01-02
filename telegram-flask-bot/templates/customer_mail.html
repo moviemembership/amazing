@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block title %}Get Email | MovieMembership{% endblock %}
+{% block content %}
+<main style="max-width:500px;margin:10vh auto;padding:16px">
+<section class="panel" style="padding:28px">
+<span class="eyebrow">MovieMembership</span>
+<h1>Get Email</h1>
+<p>Use the mailbox password issued to you. Never enter your Google password.</p>
+{% if error %}<p role="alert">{{ error }}</p>{% endif %}
+<form class="form-stack" method="post">
+<label for="email">Email</label><input id="email" name="email" type="email" autocomplete="username" required>
+<label for="password">Mailbox password</label><input id="password" name="password" type="password" autocomplete="current-password" required>
+<button class="button">Get Email</button>
+</form></section></main>
+{% endblock %}
