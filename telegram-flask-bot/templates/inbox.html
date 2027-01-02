@@ -23,15 +23,16 @@ details details{margin-top:12px;color:#2456a1}details details pre{color:#182841}
 {% else %}
 <header><h1>{{ lookup or search or customer or ('Inbox' if csrf else 'Shared messages') }}</h1>
 {% if csrf %}<a href="{{ url_for('mail.dashboard') }}">Mailbox settings</a>
-<form method="post"><input type="hidden" name="csrf" value="{{ csrf }}">
+<form method="post"><input type="hidden" name="account" value="{{ account[0] }}"><input type="hidden" name="csrf" value="{{ csrf }}">
 <input type="hidden" name="search" value="{{ search }}">
 <button name="action" value="inbox">{{ 'Open full inbox' if lookup else 'Refresh' }}</button></form>{% endif %}</header>
+{% if account %}<p>Mailbox &middot; <strong>{{ account[1] }}</strong></p>{% endif %}
 {% if customer %}<a href="/mailbox">Back to login</a>{% endif %}
 {% if lookup %}<aside>
 {% if issued %}<strong>Customer access created</strong><p>Save this mailbox password now. Give it only to the customer.</p>
 <code>{{ issued }}</code><p>Login at <a href="/mailbox">/mailbox</a></p>{% endif %}
 <p>Only these saved messages are available to this customer.</p>
-<form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="email" value="{{ lookup }}"><button name="action" value="remove">Revoke customer access</button></form></aside>{% endif %}
+<form method="post"><input type="hidden" name="account" value="{{ account[0] }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="email" value="{{ lookup }}"><button name="action" value="remove">Revoke customer access</button></form></aside>{% endif %}
 {% if link %}<aside><strong>Link ready · expires in 15 minutes</strong>
 <input aria-label="Share link" type="url" readonly value="{{ link }}" onclick="this.select()">
 <button onclick="navigator.clipboard.writeText(this.previousElementSibling.value).then(()=>this.textContent='Copied')">Copy link</button></aside>{% endif %}
@@ -39,11 +40,11 @@ details details{margin-top:12px;color:#2456a1}details details pre{color:#182841}
 <aside><strong>Give a customer access</strong>
 <p>Select messages below and enter the customer email. This replaces their previous selection and password. Future mail stays private until you assign it.</p>
 <form method="post" id="assign" class="bar">
-<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="search" value="{{ search }}">
+<input type="hidden" name="account" value="{{ account[0] }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="search" value="{{ search }}">
 <input style="padding:10px;font:inherit" type="email" name="email" placeholder="Customer email" value="{{ search }}" required>
 <button name="action" value="assign" disabled id="issue">Create customer password</button></form></aside>
-<p>Anyone with the link can read the full selected messages, including quoted history, for 15 minutes. Check for private details before sharing. A new link replaces the previous one.</p>
-<form class="bar" method="post" id="share"><input type="hidden" name="search" value="{{ search }}"><input type="hidden" name="csrf" value="{{ csrf }}">
+<p>Anyone with the link can read the full selected messages, including quoted history, for 15 minutes. Check for private details before sharing. A new link replaces the previous link for this mailbox.</p>
+<form class="bar" method="post" id="share"><input type="hidden" name="search" value="{{ search }}"><input type="hidden" name="account" value="{{ account[0] }}"><input type="hidden" name="csrf" value="{{ csrf }}">
 <button name="action" value="share" disabled id="create">Create share link</button>
 <button name="action" value="unshare">Revoke share link</button></form>
 {% endif %}
