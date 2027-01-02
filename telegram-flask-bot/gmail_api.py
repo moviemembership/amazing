@@ -1,4 +1,5 @@
 import base64
+from email.utils import getaddresses
 import json
 from threading import Lock
 import re
@@ -78,6 +79,9 @@ def register_mailbox(app, db):
                 cur.execute("""CREATE TABLE IF NOT EXISTS gmail_connection (
                     id integer PRIMARY KEY, address text NOT NULL,
                     credential text NOT NULL, key_hash text)""")
+                cur.execute("""CREATE TABLE IF NOT EXISTS gmail_alias (
+                    alias text PRIMARY KEY, account integer NOT NULL
+                    REFERENCES gmail_connection(id) ON DELETE CASCADE, batch text NOT NULL)""")
                 cur.execute("""CREATE TABLE IF NOT EXISTS gmail_server_key (
                     id integer PRIMARY KEY CHECK(id=1), key_hash text NOT NULL)""")
                 cur.execute("""CREATE TABLE IF NOT EXISTS gmail_share (
@@ -105,7 +109,7 @@ def register_mailbox(app, db):
 
     def settings():
         return {k: os.getenv("GMAIL_" + k, "") for k in
-                ("CLIENT_ID", "CLIENT_SECRET", "REDIRECT_URI", "FERNET_KEY", "ADMIN_SECRET")}
+                ("CLIENT_ID", "CLIENT_SECRET", "REDIRECT_URI", "FERNET_KEY")}
 
     def exchange(cfg, **fields):
         res = requests.post(TOKEN, data=dict(fields, client_id=cfg["CLIENT_ID"],
@@ -154,29 +158,51 @@ def register_mailbox(app, db):
             return {"messages": data, "total": len(data)}
         return render_template("inbox.html", messages=data, customer=address)
 
+    def admin_key():
+        key = os.getenv("ADMIN_KEY", "")
+        return key if key != "changeme" else ""
+
+    def session(response):
+        cipher = Fernet(settings()["FERNET_KEY"])
+        token = cipher.encrypt((digest(admin_key()) + secrets.token_hex(24)).encode()).decode()
+        response.set_cookie(COOKIE, token, secure=True, httponly=True,
+                            samesite="Lax", max_age=3600)
+        return response
+
+    def generate(accounts):
+        batch = secrets.token_hex(12)
+        with closing(db()) as conn, conn, conn.cursor() as cur:
+            for account, address, _ in accounts:
+                name, domain = address.lower().split("@")
+                start = secrets.randbelow(100000)
+                for offset in range(100000):
+                    alias = f"{name}+{(start+offset)%100000:05d}@{domain}"
+                    cur.execute("""INSERT INTO gmail_alias VALUES(%s,%s,%s)
+                                ON CONFLICT(alias) DO NOTHING""", (alias, account, batch))
+                    if cur.rowcount:
+                        break
+                else:
+                    conn.rollback()
+                    return "No five-digit tags left for this account.", 409
+        return redirect(url_for("mail.dashboard", batch=batch, _anchor="aliases"))
+
     @mail.route("/admin/mailbox", methods=["GET", "POST"])
     def dashboard():
         cfg = settings()
-        if not all(cfg.values()) or len(cfg["ADMIN_SECRET"]) < 20:
+        if not all(cfg.values()) or not admin_key():
             return render_template("mailbox.html", setup=True), 503
         cipher = Fernet(cfg["FERNET_KEY"])
-        owner = digest(cfg["ADMIN_SECRET"])
-        def session(response):
-            token = cipher.encrypt((owner + secrets.token_hex(24)).encode()).decode()
-            response.set_cookie(COOKIE, token, secure=True, httponly=True,
-                                samesite="Lax", max_age=900)
-            return response
-
-        if request.form.get("action") == "login":
-            if not secrets.compare_digest(owner, digest(request.form.get("secret", ""))):
-                return render_template("mailbox.html", error="Incorrect mailbox admin secret."), 403
+        owner = digest(admin_key())
+        if request.method == "POST" and request.form.get("action") == "open":
+            if not secrets.compare_digest(owner, digest(request.form.get("key",""))):
+                return "Invalid private link.", 403
             return session(redirect(url_for("mail.dashboard")))
         try:
-            value = cipher.decrypt(request.cookies.get(COOKIE, "").encode(), ttl=900).decode()
+            value = cipher.decrypt(request.cookies.get(COOKIE, "").encode(), ttl=3600).decode()
             if value[:64] != owner:
                 raise InvalidToken
         except InvalidToken:
-            return render_template("mailbox.html")
+            return render_template("mailbox.html"), 403
         state = value[64:]
         key = server_key = None
         accounts = sql("SELECT id,address,key_hash IS NOT NULL FROM gmail_connection ORDER BY lower(address)", many=True)
@@ -190,6 +216,36 @@ def register_mailbox(app, db):
                 return "Invalid request", 403
             action = request.form.get("action")
             address = normalize(request.form.get("email"))
+            if action == "back":
+                return redirect(url_for("admin", key=admin_key()))
+            if action == "alias_bulk":
+                count = request.form.get("count", type=int)
+                if not count or not 1 <= count <= len(accounts):
+                    return "Choose between one and the number of connected accounts.", 400
+                return generate(secrets.SystemRandom().sample(accounts, count))
+            if action in ("alias_add", "alias_edit", "alias_delete"):
+                if not current:
+                    return "Select a connected account.", 400
+                if action == "alias_add":
+                    return generate([current])
+                old = request.form.get("alias", "")
+                if action == "alias_delete":
+                    sql("DELETE FROM gmail_alias WHERE account=%s AND alias=%s", (current[0],old))
+                else:
+                    tag = request.form.get("tag", "")
+                    if not re.fullmatch("[0-9]{5}", tag):
+                        return "Use exactly five digits.", 400
+                    name, domain = current[1].lower().split("@")
+                    new = f"{name}+{tag}@{domain}"
+                    if new != old:
+                        with closing(db()) as conn, conn, conn.cursor() as cur:
+                            cur.execute("""INSERT INTO gmail_alias
+                                SELECT %s,account,batch FROM gmail_alias WHERE alias=%s AND account=%s
+                                ON CONFLICT(alias) DO NOTHING""", (new, old, current[0]))
+                            if not cur.rowcount:
+                                return "Alias already exists or has changed. Go back and try another tag.", 409
+                            cur.execute("DELETE FROM gmail_alias WHERE account=%s AND alias=%s", (current[0],old))
+                return redirect(url_for("mail.dashboard", _anchor="aliases"))
             if action in ("lookup", "remove", "assign") and not address:
                 return "Enter a valid customer email.", 400
             if action == "lookup":
@@ -277,7 +333,7 @@ def register_mailbox(app, db):
                 key = secrets.token_urlsafe(32) if action == "rotate" else None
                 sql("UPDATE gmail_connection SET key_hash=%s WHERE id=%s", (digest(key) if key else None, account_id))
                 accounts = sql("SELECT id,address,key_hash IS NOT NULL FROM gmail_connection ORDER BY lower(address)", many=True)
-        elif request.args:
+        elif any(k in request.args for k in ("code", "state", "error")):
             if not secrets.compare_digest(state.encode(), request.args.get("state", "").encode()):
                 return "Invalid authorization state", 403
             if not request.args.get("code"):
@@ -292,7 +348,9 @@ def register_mailbox(app, db):
                 ON CONFLICT(lower(address)) DO UPDATE SET credential=excluded.credential""",
                 (secrets.randbelow(2147483646)+2, address, encrypted))
             return session(redirect(url_for("mail.dashboard")))
+        aliases = sql("SELECT alias,account,batch FROM gmail_alias ORDER BY alias", many=True)
         return render_template("mailbox.html", csrf=state, accounts=accounts, key=key, selected=selected,
+                               aliases=aliases, batch=request.args.get("batch"),
                                server_key=server_key, active_server=sql("SELECT id FROM gmail_server_key"),
                                endpoint=cfg["REDIRECT_URI"].split("/admin/mailbox")[0]+"/api/mailbox/messages")
 
@@ -306,23 +364,26 @@ def register_mailbox(app, db):
         address = normalize(selectors[0]) if selectors else ""
         if len(selectors) > 1 or (selectors and not address):
             return {"error": "Specify one valid email address"}, 400
+        target = sql("""SELECT lower(address) FROM gmail_alias JOIN gmail_connection
+                        ON account=id WHERE alias=%s""", (address,)) if "+" in address else None
+        mailbox = target[0] if target else address
         token_hash = digest(auth.token)
         if sql("SELECT id FROM gmail_server_key WHERE key_hash=%s", (token_hash,)):
             if not address:
                 return {"error": "email is required for the server key"}, 400
-            row = sql("SELECT credential FROM gmail_connection WHERE lower(address)=%s", (address,))
+            row = sql("SELECT credential FROM gmail_connection WHERE lower(address)=%s", (mailbox,))
             if not row:
                 return {"error": "Mailbox not connected"}, 404
         else:
             row = sql("SELECT credential,address FROM gmail_connection WHERE key_hash=%s", (token_hash,))
             if not row:
                 return {"error": "Invalid key"}, 401
-            if address and address != row[1].lower():
+            if address and mailbox != row[1].lower():
                 return {"error": "Key does not belong to this mailbox"}, 403
         count = request.args.get("num", "10")
         if count not in {str(i) for i in range(1, 21)} or request.args.get("htmlOut","0") not in ("0","1"):
             return {"error": "Use num=1 to 20 and htmlOut=0 or 1"}, 400
-        data = fetch(row[0], count, request.args.get("htmlOut") == "1")
+        data = fetch(row[0], count, request.args.get("htmlOut") == "1", address if target else None)
         return {"messages": data, "total": len(data)}
 
     @mail.route("/mailbox/shared", methods=["GET", "POST"])
@@ -352,7 +413,15 @@ def register_mailbox(app, db):
 
     def fetch(credential, count, html, search=None):
         access, items = list_messages(credential, count, search)
-        return [message(gmail(access, "/messages/" + m["id"], format="full"), html)
-                for m in items.get("messages", [])]
+        results = []
+        for m in items.get("messages", []):
+            item = gmail(access, "/messages/" + m["id"], format="full")
+            if search and "+" in search:
+                headers = [h["value"] for h in item["payload"].get("headers", [])
+                           if h["name"].lower() in ("to", "cc", "delivered-to", "x-original-to")]
+                if search not in {addr.lower() for _, addr in getaddresses(headers)}:
+                    continue
+            results.append(message(item, html))
+        return results
 
     app.register_blueprint(mail)
