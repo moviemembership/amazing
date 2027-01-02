@@ -1,4 +1,7 @@
+
 Flask
 requests
 gunicorn
 psycopg2-binary
+
+cryptography>=42
