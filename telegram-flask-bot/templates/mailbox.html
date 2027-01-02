@@ -30,6 +30,18 @@
 <form method="post">{{ hidden() }}
 <button class="button" name="action" value="connect">{{ 'Add Gmail Account' if accounts else 'Connect Gmail' }}</button>
 <button class="button button-secondary" name="action" value="logout">Lock settings</button></form>
+{% if not query %}
+<section class="panel"><h2>All-mailbox API key</h2>
+<p>One server key reads every current and future connected inbox. Keep it on your website backend. Never send it to customers or put it in a URL.</p>
+{% if server_key %}<p>Save this key now. It appears only once.</p><code>{{ server_key }}</code>{% endif %}
+<form method="post">{{ hidden() }}
+<button class="button" name="action" value="server_rotate" {% if active_server %}onclick="return confirm('Disable the existing all-mailbox key and replace it?')"{% endif %}>{{ 'Replace server key' if active_server else 'Generate server key' }}</button>
+{% if active_server %}<button class="button button-danger-soft" name="action" value="server_revoke">Revoke server key</button>{% endif %}
+</form>
+<p>Change the email parameter to select the connected Gmail.</p>
+<pre style="white-space:pre-wrap;overflow-wrap:anywhere">GET {{ endpoint }}?email={{ (accounts[0][1] if accounts else 'you@gmail.com')|urlencode }}&amp;num=20&amp;htmlOut=1
+Authorization: Bearer YOUR_SERVER_KEY</pre></section>
+{% endif %}
 {% if accounts %}
 <section class="panel"><h2>Find email</h2>
 <form method="post">{{ hidden() }}
@@ -74,7 +86,7 @@ document.querySelectorAll('.result').forEach(async form=>{
 <button class="button button-danger-soft" name="action" value="revoke">Revoke key</button>
 {% else %}<button class="button" name="action" value="rotate">Generate key</button>{% endif %}
 </form>
-<code>GET {{ endpoint }}?mailbox={{ address|urlencode }}&amp;num=20&amp;htmlOut=1
+<code>GET {{ endpoint }}?email={{ address|urlencode }}&amp;num=20&amp;htmlOut=1
 Authorization: Bearer YOUR_API_KEY</code>
 </details></section>
 {% endfor %}
