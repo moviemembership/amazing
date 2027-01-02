@@ -26,37 +26,61 @@
 {% if error %}<p role="alert">{{ error }}</p>{% endif %}
 <form method="post"><input type="password" name="secret" aria-label="Mailbox admin secret" placeholder="Mailbox admin secret" required><button class="button" name="action" value="login">Unlock</button></form></section>
 {% else %}
-<form method="post" id="controls"><input type="hidden" name="csrf" value="{{ csrf }}"></form>
-{% macro action(value,label,style='') %}
-<button form="controls" class="button {{ style }}" name="action" value="{{ value }}">{{ label }}</button>
-{% endmacro %}
-<section class="panel"><h2>01 &nbsp; Gmail connection</h2>
-{% if row %}<p>Connected to <strong>{{ row[0] }}</strong></p>
-<form method="post">
-<input type="hidden" name="csrf" value="{{ csrf }}">
-<input type="email" name="email" placeholder="Customer or connected Gmail address" aria-label="Email" required>
+{% macro hidden() %}<input type="hidden" name="csrf" value="{{ csrf }}">{% endmacro %}
+<form method="post">{{ hidden() }}
+<button class="button" name="action" value="connect">{{ 'Add Gmail Account' if accounts else 'Connect Gmail' }}</button>
+<button class="button button-secondary" name="action" value="logout">Lock settings</button></form>
+{% if accounts %}
+<section class="panel"><h2>Find email</h2>
+<form method="post">{{ hidden() }}
+<input type="email" name="email" placeholder="Gmail or customer address" value="{{ query }}" aria-label="Email" required>
 <button class="button" name="action" value="lookup">Get Email</button></form>
-<p>Shows assigned messages first. Otherwise searches the connected inbox for mail sent to this address. Enter your connected Gmail to see the latest 20.</p>
-<p><a href="/mailbox">Customer login</a> &middot; POST /api/mailbox/customer</p>
-{{ action('inbox','View Inbox') }}
-{{ action('unshare','Revoke share link','button-danger-soft') }}
-<p>Changing or disconnecting Gmail invalidates the current key. Disconnect removes local access. Revoke the grant in your Google account to remove Google permissions.</p>
-{{ action('connect','Change account','button-secondary') }}
-{{ action('disconnect','Disconnect','button-danger-soft') }}
-{% else %}<p>Choose one Google account. A dedicated inbox limits what the receiving system can read.</p>
-{{ action('connect','Connect Gmail') }}{% endif %}</section>
-{% if row %}
-<section class="panel"><h2>02 &nbsp; API key</h2>
-{% if key %}<p>Save this key now. It appears only once.</p><code>{{ key }}</code>{% endif %}
-<p>Anyone with this key can read inbox contents. Keep it on your server. Replacing it immediately disables the previous key.</p>
-{{ action('rotate','Replace key' if row[1] else 'Generate key') }}
-{% if row[1] %}{{ action('revoke','Revoke key','button-danger-soft') }}{% endif %}</section>
-<section class="panel"><h2>03 &nbsp; Read messages</h2>
-<code>GET {{ endpoint }}?num=20&amp;htmlOut=1
+<p>Open a connected inbox or a customer's assigned messages. Other addresses are searched across all inboxes.</p>
+{% if query %}
+<h3>Messages sent to {{ query }}</h3>
+{% for id,address,active in accounts %}
+<form method="post" class="result" style="margin:12px 0">{{ hidden() }}
+<input type="hidden" name="account" value="{{ id }}"><input type="hidden" name="search" value="{{ query }}">
+<strong>{{ address }}</strong><span role="status">Searching...</span>
+<button class="button button-secondary" name="action" value="inbox">Open results</button></form>
+{% endfor %}
+<script>
+document.querySelectorAll('.result').forEach(async form=>{
+ const data=new FormData(form);data.set('action','matches');
+ const status=form.querySelector('span');
+ try{
+  const response=await fetch(location.pathname,{method:'POST',body:data});
+  if(!response.ok) throw Error();
+  const {count}=await response.json();
+  status.textContent=(count===20?'20+':count)+' found';
+  form.querySelector('button').disabled=count===0;
+ }catch{status.textContent='Search unavailable';}
+});
+</script>
+{% endif %}</section>
+<h2>Connected accounts ({{ accounts|length }})</h2>
+{% for id,address,active in accounts %}
+<section class="panel"><h2>{{ address }}</h2>
+<form method="post">{{ hidden() }}<input type="hidden" name="account" value="{{ id }}">
+<button class="button" name="action" value="inbox">View Inbox</button>
+<button class="button button-secondary" name="action" value="unshare">Revoke share link</button>
+<button class="button button-danger-soft" name="action" value="disconnect" onclick="return confirm('Remove this Gmail, its API key, customer access and share link?')">Remove</button>
+</form>
+{% if key and selected == id|string %}<p>Save this key now. It appears only once.</p><code>{{ key }}</code>{% endif %}
+<details style="margin-top:18px"><summary style="cursor:pointer">API key &middot; {{ 'Active' if active else 'Not generated' }}</summary>
+<p>This key reads only {{ address }}. Keep it on your server.</p>
+<form method="post">{{ hidden() }}<input type="hidden" name="account" value="{{ id }}">
+{% if active %}<button class="button button-secondary" name="action" value="rotate" onclick="return confirm('Replace this key and disable the old one?')">Replace key</button>
+<button class="button button-danger-soft" name="action" value="revoke">Revoke key</button>
+{% else %}<button class="button" name="action" value="rotate">Generate key</button>{% endif %}
+</form>
+<code>GET {{ endpoint }}?mailbox={{ address|urlencode }}&amp;num=20&amp;htmlOut=1
 Authorization: Bearer YOUR_API_KEY</code>
-<p>Returns JSON with up to 20 messages. Set num from 1 to 20 (default 10). Include htmlOut=1 for the original HTML alongside plain text. Treat HTML as untrusted.</p></section>
+</details></section>
+{% endfor %}
+<p><a href="/mailbox">Customer login</a> &middot; POST /api/mailbox/customer</p>
+<p>Each customer address can have one active assignment. Removing an account deletes its local access. You can also revoke Google permissions in your Google account.</p>
 {% endif %}
-{{ action('logout','Lock settings','button-secondary') }}
 {% endif %}
 </main>
 {% endblock %}
