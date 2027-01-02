@@ -1,5 +1,6 @@
 import base64
 import json
+from threading import Lock
 import re
 import hashlib
 import os
@@ -63,21 +64,42 @@ def unavailable(error):
 
 
 def register_mailbox(app, db):
-    def sql(statement, args=()):
+    schema_lock = Lock()
+    ready = False
+
+    def ensure_schema():
+        nonlocal ready
+        with schema_lock:
+            if ready:
+                return
+            with closing(db()) as conn, conn, conn.cursor() as cur:
+                if hasattr(conn, "server_version"):
+                    cur.execute("SELECT pg_advisory_xact_lock(772140913)")
+                cur.execute("""CREATE TABLE IF NOT EXISTS gmail_connection (
+                    id integer PRIMARY KEY, address text NOT NULL,
+                    credential text NOT NULL, key_hash text)""")
+                cur.execute("""CREATE TABLE IF NOT EXISTS gmail_share (
+                    id integer PRIMARY KEY REFERENCES gmail_connection(id) ON DELETE CASCADE,
+                    token_hash text NOT NULL, snapshot text NOT NULL)""")
+                cur.execute("""CREATE TABLE IF NOT EXISTS gmail_customer (
+                    address text PRIMARY KEY, connection_id integer NOT NULL
+                    REFERENCES gmail_connection(id) ON DELETE CASCADE,
+                    password_hash text NOT NULL, snapshot text NOT NULL)""")
+                if hasattr(conn, "server_version"):
+                    # Remove the original singleton restriction in place. Keep id 1,
+                    # its key, and all existing customer/share foreign keys.
+                    cur.execute("""ALTER TABLE gmail_connection
+                                   DROP CONSTRAINT IF EXISTS gmail_connection_id_check""")
+                cur.execute("""CREATE UNIQUE INDEX IF NOT EXISTS gmail_owner_address
+                               ON gmail_connection(lower(address))""")
+            ready = True
+
+    def sql(statement, args=(), many=False):
+        ensure_schema()
         with closing(db()) as conn, conn, conn.cursor() as cur:
-            cur.execute("""CREATE TABLE IF NOT EXISTS gmail_connection (
-                id integer PRIMARY KEY CHECK(id=1), address text NOT NULL,
-                credential text NOT NULL, key_hash text)""")
-            cur.execute("""CREATE TABLE IF NOT EXISTS gmail_share (
-                id integer PRIMARY KEY REFERENCES gmail_connection(id) ON DELETE CASCADE,
-                token_hash text NOT NULL, snapshot text NOT NULL)""")
-            cur.execute("""CREATE TABLE IF NOT EXISTS gmail_customer (
-                address text PRIMARY KEY, connection_id integer NOT NULL
-                REFERENCES gmail_connection(id) ON DELETE CASCADE,
-                password_hash text NOT NULL, snapshot text NOT NULL)""")
             cur.execute(statement, args)
             if cur.description:
-                return cur.fetchone()
+                return cur.fetchall() if many else cur.fetchone()
 
     def settings():
         return {k: os.getenv("GMAIL_" + k, "") for k in
@@ -155,32 +177,56 @@ def register_mailbox(app, db):
             return render_template("mailbox.html")
         state = value[64:]
         key = None
+        accounts = sql("SELECT id,address,key_hash IS NOT NULL FROM gmail_connection ORDER BY lower(address)", many=True)
+        selected = request.form.get("account", str(accounts[0][0]) if len(accounts)==1 else "")
+        current = next((a for a in accounts if str(a[0]) == selected), None)
+        def inbox(**values):
+            return render_template("inbox.html", csrf=state, account=current, **values)
+
         if request.method == "POST":
             if not secrets.compare_digest(state.encode(), request.form.get("csrf", "").encode()):
                 return "Invalid request", 403
             action = request.form.get("action")
-            if action == "unshare":
-                sql("DELETE FROM gmail_share")
             address = normalize(request.form.get("email"))
             if action in ("lookup", "remove", "assign") and not address:
                 return "Enter a valid customer email.", 400
-            if action == "remove":
-                sql("DELETE FROM gmail_customer WHERE address=%s", (address,))
-                return redirect(url_for("mail.dashboard"))
             if action == "lookup":
-                data = assigned(address)
-                if data is not None:
-                    return render_template("inbox.html", messages=data, lookup=address, csrf=state)
-                row = sql("SELECT address,credential FROM gmail_connection")
-                if not row:
-                    return redirect(url_for("mail.dashboard"))
-                data = fetch(row[1], 20, True, None if address == row[0].lower() else address)
-                return render_template("inbox.html", messages=data, csrf=state, search=address if address != row[0].lower() else "")
-            if action in ("inbox", "share", "assign"):
-                row = sql("SELECT credential FROM gmail_connection")
-                if not row:
-                    return redirect(url_for("mail.dashboard"))
+                direct = next((a for a in accounts if a[1].lower() == address), None)
+                if direct:
+                    current = direct
+                else:
+                    assigned_to = sql("SELECT connection_id FROM gmail_customer WHERE address=%s", (address,))
+                    if assigned_to:
+                        data = assigned(address)
+                        if data is not None:
+                            current = next(a for a in accounts if a[0] == assigned_to[0])
+                            return inbox(messages=data, lookup=address)
+                    if len(accounts) > 1:
+                        return render_template("mailbox.html", csrf=state, accounts=accounts,
+                                               query=address, endpoint=cfg["REDIRECT_URI"].split("/admin/mailbox")[0]+"/api/mailbox/messages")
+                search = "" if direct else address
+                action = "inbox"
+            else:
                 search = normalize(request.form.get("search"))
+            if action not in ("connect", "logout") and not current:
+                return "Choose a connected Gmail account.", 400
+            if current:
+                account_id = current[0]
+            if action == "unshare":
+                sql("DELETE FROM gmail_share WHERE id=%s", (account_id,))
+            if action == "remove":
+                sql("DELETE FROM gmail_customer WHERE address=%s AND connection_id=%s", (address, account_id))
+                return redirect(url_for("mail.dashboard"))
+            if action == "matches":
+                row = sql("SELECT credential FROM gmail_connection WHERE id=%s", (account_id,))
+                if not row or not search:
+                    return {"error": "Invalid search"}, 400
+                _, items = list_messages(row[0], 20, search)
+                return {"count": len(items.get("messages", []))}
+            if action in ("inbox", "share", "assign"):
+                row = sql("SELECT credential FROM gmail_connection WHERE id=%s", (account_id,))
+                if not row:
+                    return redirect(url_for("mail.dashboard"))
                 data = fetch(row[0], 20, True, search)
                 link = None
                 if action in ("share", "assign"):
@@ -192,18 +238,21 @@ def register_mailbox(app, db):
                         # High entropy service password, independent of the user's Gmail login.
                         password = secrets.token_urlsafe(18)
                         snapshot = cipher.encrypt(json.dumps([digest(row[0]), chosen]).encode()).decode()
-                        sql("""INSERT INTO gmail_customer VALUES(%s,1,%s,%s)
+                        saved = sql("""INSERT INTO gmail_customer VALUES(%s,%s,%s,%s)
                             ON CONFLICT(address) DO UPDATE SET password_hash=excluded.password_hash,
-                            snapshot=excluded.snapshot""", (address, digest(password), snapshot))
-                        return render_template("inbox.html", messages=chosen, lookup=address,
-                                               issued=password, csrf=state)
+                            snapshot=excluded.snapshot WHERE gmail_customer.connection_id=excluded.connection_id
+                            RETURNING address""", (address, account_id, digest(password), snapshot))
+                        if not saved:
+                            return "This customer already belongs to another inbox. Revoke that assignment first.", 409
+                        return inbox(messages=chosen, lookup=address,
+                                               issued=password)
                     token = secrets.token_urlsafe(32)
                     snapshot = cipher.encrypt(json.dumps([digest(row[0]), chosen]).encode()).decode()
-                    sql("""INSERT INTO gmail_share VALUES(1,%s,%s)
+                    sql("""INSERT INTO gmail_share VALUES(%s,%s,%s)
                         ON CONFLICT(id) DO UPDATE SET token_hash=excluded.token_hash,
-                        snapshot=excluded.snapshot""", (digest(token), snapshot))
+                        snapshot=excluded.snapshot""", (account_id, digest(token), snapshot))
                     link = cfg["REDIRECT_URI"].split("/admin/mailbox")[0] + "/mailbox/shared#" + token
-                return render_template("inbox.html", messages=data, csrf=state, link=link, search=search)
+                return inbox(messages=data, link=link, search=search)
             if action == "connect":
                 return redirect("https://accounts.google.com/o/oauth2/v2/auth?" + urlencode(
                     dict(client_id=cfg["CLIENT_ID"], redirect_uri=cfg["REDIRECT_URI"],
@@ -214,10 +263,12 @@ def register_mailbox(app, db):
                 response.delete_cookie(COOKIE, secure=True)
                 return response
             if action == "disconnect":
-                sql("DELETE FROM gmail_connection")
+                sql("DELETE FROM gmail_connection WHERE id=%s", (account_id,))
+                return redirect(url_for("mail.dashboard"))
             if action in ("rotate", "revoke"):
                 key = secrets.token_urlsafe(32) if action == "rotate" else None
-                sql("UPDATE gmail_connection SET key_hash=%s", (digest(key) if key else None,))
+                sql("UPDATE gmail_connection SET key_hash=%s WHERE id=%s", (digest(key) if key else None, account_id))
+                accounts = sql("SELECT id,address,key_hash IS NOT NULL FROM gmail_connection ORDER BY lower(address)", many=True)
         elif request.args:
             if not secrets.compare_digest(state.encode(), request.args.get("state", "").encode()):
                 return "Invalid authorization state", 403
@@ -229,12 +280,11 @@ def register_mailbox(app, db):
                 return "Offline access missing. Reconnect Gmail.", 400
             address = gmail(tokens["access_token"], "/profile")["emailAddress"]
             encrypted = cipher.encrypt(tokens["refresh_token"].encode()).decode()
-            sql("""INSERT INTO gmail_connection VALUES (1,%s,%s,NULL)
-                ON CONFLICT(id) DO UPDATE SET address=excluded.address,
-                credential=excluded.credential,key_hash=NULL""", (address, encrypted))
+            sql("""INSERT INTO gmail_connection(id,address,credential,key_hash) VALUES (%s,%s,%s,NULL)
+                ON CONFLICT(lower(address)) DO UPDATE SET credential=excluded.credential""",
+                (secrets.randbelow(2147483646)+2, address, encrypted))
             return session(redirect(url_for("mail.dashboard")))
-        row = sql("SELECT address,key_hash IS NOT NULL FROM gmail_connection")
-        return render_template("mailbox.html", csrf=state, row=row, key=key,
+        return render_template("mailbox.html", csrf=state, accounts=accounts, key=key, selected=selected,
                                endpoint=cfg["REDIRECT_URI"].split("/admin/mailbox")[0]+"/api/mailbox/messages")
 
     @mail.get("/api/mailbox/messages")
@@ -242,7 +292,9 @@ def register_mailbox(app, db):
         auth = request.authorization
         if not auth or auth.type != "bearer" or not auth.token:
             return {"error": "Bearer key required"}, 401
-        row = sql("SELECT credential,key_hash FROM gmail_connection")
+        row = sql("SELECT credential,key_hash,address FROM gmail_connection WHERE key_hash=%s", (digest(auth.token),))
+        if row and "mailbox" in request.args and normalize(request.args["mailbox"]) != row[2].lower():
+            return {"error": "Key does not belong to this mailbox"}, 403
         if not row or not row[1] or not secrets.compare_digest(row[1], digest(auth.token)):
             return {"error": "Invalid key"}, 401
         count = request.args.get("num", "10")
@@ -268,12 +320,16 @@ def register_mailbox(app, db):
                 sql("DELETE FROM gmail_share WHERE snapshot=%s", (row[0],))
         return "This link is invalid, expired or revoked.", 404
 
-    def fetch(credential, count, html, search=None):
+    def list_messages(credential, count, search):
         cfg = settings()
         refresh = Fernet(cfg["FERNET_KEY"]).decrypt(credential.encode()).decode()
         access = exchange(cfg, grant_type="refresh_token", refresh_token=refresh)["access_token"]
         params = {"q": 'to:"' + search + '"'} if search else {}
         items = gmail(access, "/messages", labelIds="INBOX", maxResults=count, **params)
+        return access, items
+
+    def fetch(credential, count, html, search=None):
+        access, items = list_messages(credential, count, search)
         return [message(gmail(access, "/messages/" + m["id"], format="full"), html)
                 for m in items.get("messages", [])]
 
