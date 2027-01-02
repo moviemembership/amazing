@@ -8,39 +8,88 @@
 .mailbox code{display:block;background:#101b32;color:#caf4ff;border-radius:10px;padding:16px;white-space:pre-wrap;overflow-wrap:anywhere}
 .mailbox form{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
 .mailbox input{flex:1;min-width:160px;padding:12px;border:1px solid #98a6bd;border-radius:8px}
+.mailbox .tag{max-width:96px;min-width:80px;font:inherit}
+.alias-row,.alias-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:12px 0}
+.alias-row{border-top:1px solid #dce4ef}
+.alias-row strong,.alias-head h2{flex:1;min-width:160px;margin:0}
+.alias-row details[open]{width:100%}
+.alias-row summary{cursor:pointer;color:#395179}
+.mailbox textarea{width:100%;box-sizing:border-box;border:1px solid #b9c6d8;border-radius:10px;padding:12px;line-height:1.6}
+.mailbox .alias-row button{padding:8px 12px}
 </style>
 {% endblock %}
 {% block content %}
 <main class="mailbox">
+{% if csrf %}<script>if(location.hash.startsWith('#key='))history.replaceState(null,'',location.pathname);</script>{% endif %}
 <span class="eyebrow">MovieMembership / Integrations</span>
 <h1>Mailbox API</h1>
 <p>Give a trusted system read-only access to your Gmail inbox.</p>
 {% if setup %}
 <section class="panel"><h2>Server setup required</h2>
 <p>Enable the Gmail API and create a Google OAuth web client. Register the HTTPS address of this page as its redirect URI.</p>
-<p>Set GMAIL_CLIENT_ID, GMAIL_CLIENT_SECRET, GMAIL_REDIRECT_URI, GMAIL_FERNET_KEY and GMAIL_ADMIN_SECRET (at least 20 characters) on the server.</p>
+<p>Set GMAIL_CLIENT_ID, GMAIL_CLIENT_SECRET, GMAIL_REDIRECT_URI, GMAIL_FERNET_KEY and a non-default ADMIN_KEY on the server.</p>
 </section>
 {% elif not csrf %}
-<section class="panel"><h2>Unlock mailbox settings</h2>
-<p>Use the separate admin secret you configured on the server. Never enter your Gmail password here.</p>
-{% if error %}<p role="alert">{{ error }}</p>{% endif %}
-<form method="post"><input type="password" name="secret" aria-label="Mailbox admin secret" placeholder="Mailbox admin secret" required><button class="button" name="action" value="login">Unlock</button></form></section>
+<section class="panel"><h2 id="status">Open your private mailbox link</h2>
+<p>Use the private link saved from the Mailbox API button in Telegram Bot Admin.</p>
+<form method="post" id="open" action="{{ url_for('mail.dashboard') }}">
+<input type="hidden" name="action" value="open"><input type="hidden" name="key"></form>
+<script>
+if(location.hash.startsWith('#key=')){
+ const form=document.getElementById('open');
+ form.elements.key.value=decodeURIComponent(location.hash.slice(5));
+ history.replaceState(null,'',location.pathname);
+ document.getElementById('status').textContent='Opening mailbox...';
+ form.submit();
+}
+</script></section>
 {% else %}
 {% macro hidden() %}<input type="hidden" name="csrf" value="{{ csrf }}">{% endmacro %}
 <form method="post">{{ hidden() }}
 <button class="button" name="action" value="connect">{{ 'Add Gmail Account' if accounts else 'Connect Gmail' }}</button>
-<button class="button button-secondary" name="action" value="logout">Lock settings</button></form>
-{% if not query %}
-<section class="panel"><h2>All-mailbox API key</h2>
-<p>One server key reads every current and future connected inbox. Keep it on your website backend. Never send it to customers or put it in a URL.</p>
-{% if server_key %}<p>Save this key now. It appears only once.</p><code>{{ server_key }}</code>{% endif %}
+<button class="button button-secondary" name="action" value="back">&larr; Telegram Bot Admin</button></form>
+{% if accounts and not query %}
+<section class="panel" id="aliases">
+<h2>Generate aliases</h2>
+<p>Choose up to {{ accounts|length }} accounts. Each randomly selected Gmail gets one new five-digit address.</p>
 <form method="post">{{ hidden() }}
-<button class="button" name="action" value="server_rotate" {% if active_server %}onclick="return confirm('Disable the existing all-mailbox key and replace it?')"{% endif %}>{{ 'Replace server key' if active_server else 'Generate server key' }}</button>
-{% if active_server %}<button class="button button-danger-soft" name="action" value="server_revoke">Revoke server key</button>{% endif %}
+<label for="count">Accounts</label>
+<input class="tag" id="count" name="count" type="number" min="1" max="{{ accounts|length }}" value="1" required>
+<button class="button" name="action" value="alias_bulk">Generate aliases</button>
 </form>
-<p>Change the email parameter to select the connected Gmail.</p>
-<pre style="white-space:pre-wrap;overflow-wrap:anywhere">GET {{ endpoint }}?email={{ (accounts[0][1] if accounts else 'you@gmail.com')|urlencode }}&amp;num=20&amp;htmlOut=1
-Authorization: Bearer YOUR_SERVER_KEY</pre></section>
+{% set recent = aliases|selectattr('2','equalto',batch)|map(attribute=0)|list %}
+{% if recent %}
+<div class="alias-head"><h2>Just generated ({{ recent|length }})</h2>
+<button type="button" class="button button-secondary" data-copy="recent">Copy batch</button></div>
+<textarea id="recent" readonly rows="{{ [recent|length,6]|min }}">{{ recent|join('\n') }}</textarea>
+{% endif %}
+{% if aliases %}
+<div class="alias-head"><h2>Saved aliases ({{ aliases|length }})</h2>
+<button type="button" class="button button-secondary" data-copy="all">Copy all</button></div>
+<textarea id="all" hidden readonly>{{ aliases|map(attribute=0)|join('\n') }}</textarea>
+{% for alias,aid,group in aliases %}
+<div class="alias-row"><strong id="alias{{ loop.index }}">{{ alias }}</strong>
+<button type="button" class="button button-secondary" data-copy="alias{{ loop.index }}">Copy</button>
+<details><summary>Edit</summary>
+<form method="post">{{ hidden() }}<input type="hidden" name="account" value="{{ aid }}"><input type="hidden" name="alias" value="{{ alias }}">
+<span>{{ alias.rsplit('+',1)[0] }}+</span>
+<input class="tag" name="tag" aria-label="Five-digit tag" inputmode="numeric" pattern="[0-9]{5}" maxlength="5" required value="{{ alias.rsplit('+',1)[1].split('@')[0] }}">
+<span>@{{ alias.split('@')[1] }}</span><button class="button" name="action" value="alias_edit">Save</button></form></details>
+<form method="post">{{ hidden() }}<input type="hidden" name="account" value="{{ aid }}"><input type="hidden" name="alias" value="{{ alias }}">
+<button class="button button-danger-soft" name="action" value="alias_delete" onclick="return confirm('Remove this saved alias? Gmail can still receive mail sent to it.')">Delete</button></form></div>
+{% endfor %}
+<p>Editing or deleting changes this list and API lookups. Gmail still accepts mail at old plus addresses.</p>
+{% endif %}
+<script>
+document.querySelectorAll('[data-copy]').forEach(button=>button.onclick=async()=>{
+ const el=document.getElementById(button.dataset.copy), value=el.value||el.textContent;
+ const original=button.textContent;
+ try {await navigator.clipboard.writeText(value);button.textContent='Copied';}
+ catch {window.prompt('Copy these addresses',value);return;}
+ setTimeout(()=>button.textContent=original,1500);
+});
+</script>
+</section>
 {% endif %}
 {% if accounts %}
 <section class="panel"><h2>Find email</h2>
@@ -74,7 +123,8 @@ document.querySelectorAll('.result').forEach(async form=>{
 {% for id,address,active in accounts %}
 <section class="panel"><h2>{{ address }}</h2>
 <form method="post">{{ hidden() }}<input type="hidden" name="account" value="{{ id }}">
-<button class="button" name="action" value="inbox">View Inbox</button>
+<button class="button" name="action" value="alias_add">Add alias</button>
+<button class="button button-secondary" name="action" value="inbox">View Inbox</button>
 <button class="button button-secondary" name="action" value="unshare">Revoke share link</button>
 <button class="button button-danger-soft" name="action" value="disconnect" onclick="return confirm('Remove this Gmail, its API key, customer access and share link?')">Remove</button>
 </form>
@@ -93,6 +143,18 @@ Authorization: Bearer YOUR_API_KEY</code>
 <p><a href="/mailbox">Customer login</a> &middot; POST /api/mailbox/customer</p>
 <p>Each customer address can have one active assignment. Removing an account deletes its local access. You can also revoke Google permissions in your Google account.</p>
 {% endif %}
+{% endif %}
+{% if csrf and not query %}
+<section class="panel"><h2>All-mailbox API key</h2>
+<p>One server key reads every current and future connected inbox. Keep it on your website backend. Never send it to customers or put it in a URL.</p>
+{% if server_key %}<p>Save this key now. It appears only once.</p><code>{{ server_key }}</code>{% endif %}
+<form method="post">{{ hidden() }}
+<button class="button" name="action" value="server_rotate" {% if active_server %}onclick="return confirm('Disable the existing all-mailbox key and replace it?')"{% endif %}>{{ 'Replace server key' if active_server else 'Generate server key' }}</button>
+{% if active_server %}<button class="button button-danger-soft" name="action" value="server_revoke">Revoke server key</button>{% endif %}
+</form>
+<p>Change the email parameter to select the connected Gmail.</p>
+<pre style="white-space:pre-wrap;overflow-wrap:anywhere">GET {{ endpoint }}?email={{ (accounts[0][1] if accounts else 'you@gmail.com')|urlencode }}&amp;num=20&amp;htmlOut=1
+Authorization: Bearer YOUR_SERVER_KEY</pre></section>
 {% endif %}
 </main>
 {% endblock %}
