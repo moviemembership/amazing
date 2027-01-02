@@ -1,0 +1,54 @@
+{% extends "base.html" %}
+{% block title %}Mailbox API | MovieMembership{% endblock %}
+{% block head %}
+<style>
+.mailbox{max-width:800px;margin:auto;padding:40px 18px}
+.mailbox .panel{padding:24px;margin:18px 0;overflow-wrap:anywhere}
+.mailbox h2{margin-top:0;font-size:1.18rem}
+.mailbox code{display:block;background:#101b32;color:#caf4ff;border-radius:10px;padding:16px;white-space:pre-wrap;overflow-wrap:anywhere}
+.mailbox form{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.mailbox input{flex:1;min-width:160px;padding:12px;border:1px solid #98a6bd;border-radius:8px}
+</style>
+{% endblock %}
+{% block content %}
+<main class="mailbox">
+<span class="eyebrow">MovieMembership / Integrations</span>
+<h1>Mailbox API</h1>
+<p>Give a trusted system read-only access to your Gmail inbox.</p>
+{% if setup %}
+<section class="panel"><h2>Server setup required</h2>
+<p>Enable the Gmail API and create a Google OAuth web client. Register the HTTPS address of this page as its redirect URI.</p>
+<p>Set GMAIL_CLIENT_ID, GMAIL_CLIENT_SECRET, GMAIL_REDIRECT_URI, GMAIL_FERNET_KEY and GMAIL_ADMIN_SECRET (at least 20 characters) on the server.</p>
+</section>
+{% elif not csrf %}
+<section class="panel"><h2>Unlock mailbox settings</h2>
+<p>Use the separate admin secret you configured on the server. Never enter your Gmail password here.</p>
+{% if error %}<p role="alert">{{ error }}</p>{% endif %}
+<form method="post"><input type="password" name="secret" aria-label="Mailbox admin secret" placeholder="Mailbox admin secret" required><button class="button" name="action" value="login">Unlock</button></form></section>
+{% else %}
+<form method="post" id="controls"><input type="hidden" name="csrf" value="{{ csrf }}"></form>
+{% macro action(value,label,style='') %}
+<button form="controls" class="button {{ style }}" name="action" value="{{ value }}">{{ label }}</button>
+{% endmacro %}
+<section class="panel"><h2>01 &nbsp; Gmail connection</h2>
+{% if row %}<p>Connected to <strong>{{ row[0] }}</strong></p>
+<p>Changing or disconnecting Gmail invalidates the current key. Disconnect removes local access. Revoke the grant in your Google account to remove Google permissions.</p>
+{{ action('connect','Change account','button-secondary') }}
+{{ action('disconnect','Disconnect','button-danger-soft') }}
+{% else %}<p>Choose one Google account. A dedicated inbox limits what the receiving system can read.</p>
+{{ action('connect','Connect Gmail') }}{% endif %}</section>
+{% if row %}
+<section class="panel"><h2>02 &nbsp; API key</h2>
+{% if key %}<p>Save this key now. It appears only once.</p><code>{{ key }}</code>{% endif %}
+<p>Anyone with this key can read inbox contents. Keep it on your server. Replacing it immediately disables the previous key.</p>
+{{ action('rotate','Replace key' if row[1] else 'Generate key') }}
+{% if row[1] %}{{ action('revoke','Revoke key','button-danger-soft') }}{% endif %}</section>
+<section class="panel"><h2>03 &nbsp; Read messages</h2>
+<code>GET {{ endpoint }}?num=20&amp;htmlOut=1
+Authorization: Bearer YOUR_API_KEY</code>
+<p>Returns JSON with up to 20 messages. Set num from 1 to 20 (default 10). Include htmlOut=1 for the original HTML alongside plain text. Treat HTML as untrusted.</p></section>
+{% endif %}
+{{ action('logout','Lock settings','button-secondary') }}
+{% endif %}
+</main>
+{% endblock %}
