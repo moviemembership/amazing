@@ -13,7 +13,9 @@
 .alias-row{border-top:1px solid #dce4ef}
 .alias-row strong,.alias-head h2{flex:1;min-width:160px;margin:0}
 .alias-row details[open]{width:100%}
-.alias-row summary{cursor:pointer;color:#395179}
+.alias-row summary{cursor:pointer;list-style:none}
+.alias-row summary::-webkit-details-marker{display:none}
+.alias-row details[open] summary{margin-bottom:10px}
 .mailbox textarea{width:100%;box-sizing:border-box;border:1px solid #b9c6d8;border-radius:10px;padding:12px;line-height:1.6}
 .mailbox .alias-row button{padding:8px 12px}
 .account-aliases{border:1px solid #dce4ef;border-radius:12px;margin:10px 0;overflow:hidden}
@@ -84,7 +86,7 @@ if(location.hash.startsWith('#key=')){
 {% for alias,aid,group in rows %}
 <div class="alias-row"><strong id="alias-{{ id }}-{{ loop.index }}">{{ alias }}</strong>
 <button type="button" class="button button-secondary" data-copy="alias-{{ id }}-{{ loop.index }}">Copy</button>
-<details><summary>Edit</summary>
+<details><summary class="button button-secondary">Edit</summary>
 <form method="post">{{ hidden() }}<input type="hidden" name="account" value="{{ aid }}"><input type="hidden" name="alias" value="{{ alias }}">
 <span>{{ alias.rsplit('+',1)[0] }}+</span>
 <input class="tag" name="tag" aria-label="Five-digit tag" inputmode="numeric" pattern="[0-9]{5}" maxlength="5" required value="{{ alias.rsplit('+',1)[1].split('@')[0] }}">
