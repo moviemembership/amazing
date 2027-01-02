@@ -16,6 +16,16 @@
 .alias-row summary{cursor:pointer;color:#395179}
 .mailbox textarea{width:100%;box-sizing:border-box;border:1px solid #b9c6d8;border-radius:10px;padding:12px;line-height:1.6}
 .mailbox .alias-row button{padding:8px 12px}
+.account-aliases{border:1px solid #dce4ef;border-radius:12px;margin:10px 0;overflow:hidden}
+.account-aliases>summary{display:flex;align-items:center;gap:12px;padding:14px;cursor:pointer;list-style:none}
+.account-aliases>summary::-webkit-details-marker{display:none}
+.account-aliases>summary strong{min-width:0;flex:1}
+.account-aliases>summary span{font-size:13px;font-weight:600}
+.account-aliases>summary::after{content:"";width:8px;height:8px;border:solid currentColor;border-width:0 2px 2px 0;transform:rotate(45deg);margin:0 4px 4px}
+.account-aliases[open]>summary::after{transform:rotate(225deg);margin-top:6px}
+.account-aliases>summary:hover,.account-aliases[open]>summary{background:#758ab414}
+.account-aliases>summary:focus-visible{outline:2px solid #5277ba;outline-offset:-3px}
+.account-content{padding:0 14px 12px}
 </style>
 {% endblock %}
 {% block content %}
@@ -63,13 +73,17 @@ if(location.hash.startsWith('#key=')){
 <button type="button" class="button button-secondary" data-copy="recent">Copy batch</button></div>
 <textarea id="recent" readonly rows="{{ [recent|length,6]|min }}">{{ recent|join('\n') }}</textarea>
 {% endif %}
-{% if aliases %}
-<div class="alias-head"><h2>Saved aliases ({{ aliases|length }})</h2>
-<button type="button" class="button button-secondary" data-copy="all">Copy all</button></div>
+<div class="alias-head"><h2>Connected emails ({{ accounts|length }})</h2>
+{% if aliases %}<button type="button" class="button button-secondary" data-copy="all">Copy all aliases ({{ aliases|length }})</button>{% endif %}</div>
 <textarea id="all" hidden readonly>{{ aliases|map(attribute=0)|join('\n') }}</textarea>
-{% for alias,aid,group in aliases %}
-<div class="alias-row"><strong id="alias{{ loop.index }}">{{ alias }}</strong>
-<button type="button" class="button button-secondary" data-copy="alias{{ loop.index }}">Copy</button>
+{% for id,address,active in accounts %}
+{% set rows = aliases|selectattr('1','equalto',id)|list %}
+<details class="account-aliases" id="account-{{ id }}">
+<summary><strong>{{ address }}</strong><span>{{ rows|length }} {{ 'alias' if rows|length == 1 else 'aliases' }}</span></summary>
+<div class="account-content">
+{% for alias,aid,group in rows %}
+<div class="alias-row"><strong id="alias-{{ id }}-{{ loop.index }}">{{ alias }}</strong>
+<button type="button" class="button button-secondary" data-copy="alias-{{ id }}-{{ loop.index }}">Copy</button>
 <details><summary>Edit</summary>
 <form method="post">{{ hidden() }}<input type="hidden" name="account" value="{{ aid }}"><input type="hidden" name="alias" value="{{ alias }}">
 <span>{{ alias.rsplit('+',1)[0] }}+</span>
@@ -77,8 +91,14 @@ if(location.hash.startsWith('#key=')){
 <span>@{{ alias.split('@')[1] }}</span><button class="button" name="action" value="alias_edit">Save</button></form></details>
 <form method="post">{{ hidden() }}<input type="hidden" name="account" value="{{ aid }}"><input type="hidden" name="alias" value="{{ alias }}">
 <button class="button button-danger-soft" name="action" value="alias_delete" onclick="return confirm('Remove this saved alias? Gmail can still receive mail sent to it.')">Delete</button></form></div>
+{% else %}<p>No saved aliases yet.</p>{% endfor %}
+<form method="post">{{ hidden() }}<input type="hidden" name="account" value="{{ id }}">
+<button class="button button-secondary" name="action" value="alias_add">Add alias</button>
+{% if rows %}<textarea hidden id="copy-{{ id }}">{{ rows|map(attribute=0)|join('\n') }}</textarea>
+<button type="button" class="button button-secondary" data-copy="copy-{{ id }}">Copy account aliases</button>{% endif %}
+</form></div></details>
 {% endfor %}
-<p>Editing or deleting changes this list and API lookups. Gmail still accepts mail at old plus addresses.</p>
+{% if aliases %}<p>Editing or deleting changes this list and API lookups. Gmail still accepts mail at old plus addresses.</p>
 {% endif %}
 <script>
 document.querySelectorAll('[data-copy]').forEach(button=>button.onclick=async()=>{
