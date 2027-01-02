@@ -1,4 +1,6 @@
 import base64
+import json
+import re
 import hashlib
 import os
 import secrets
@@ -66,6 +68,13 @@ def register_mailbox(app, db):
             cur.execute("""CREATE TABLE IF NOT EXISTS gmail_connection (
                 id integer PRIMARY KEY CHECK(id=1), address text NOT NULL,
                 credential text NOT NULL, key_hash text)""")
+            cur.execute("""CREATE TABLE IF NOT EXISTS gmail_share (
+                id integer PRIMARY KEY REFERENCES gmail_connection(id) ON DELETE CASCADE,
+                token_hash text NOT NULL, snapshot text NOT NULL)""")
+            cur.execute("""CREATE TABLE IF NOT EXISTS gmail_customer (
+                address text PRIMARY KEY, connection_id integer NOT NULL
+                REFERENCES gmail_connection(id) ON DELETE CASCADE,
+                password_hash text NOT NULL, snapshot text NOT NULL)""")
             cur.execute(statement, args)
             if cur.description:
                 return cur.fetchone()
@@ -79,6 +88,47 @@ def register_mailbox(app, db):
                             client_secret=cfg["CLIENT_SECRET"]), timeout=10)
         res.raise_for_status()
         return res.json()
+
+    def normalize(address):
+        if not isinstance(address, str):
+            return ""
+        address = address.strip().lower()
+        return address if len(address) <= 254 and re.fullmatch(r"[^@\s]+@[^@\s]+", address) else ""
+
+    def assigned(address, password=None):
+        row = sql("""SELECT password_hash,snapshot,credential FROM gmail_customer
+                     JOIN gmail_connection ON connection_id=id WHERE gmail_customer.address=%s""",
+                  (address,))
+        if not row or (password is not None and not secrets.compare_digest(row[0], digest(password))):
+            return None
+        try:
+            owner, data = json.loads(Fernet(settings()["FERNET_KEY"]).decrypt(row[1].encode()))
+        except InvalidToken:
+            return None
+        return data if owner == digest(row[2]) else None
+
+    @mail.get("/mailbox")
+    def customer_page():
+        return render_template("customer_mail.html")
+
+    @mail.post("/mailbox")
+    @mail.post("/api/mailbox/customer")
+    def customer():
+        api = request.path.startswith("/api/")
+        args = request.get_json(silent=True) if api else request.form
+        if not isinstance(args, dict):
+            return {"error": "Send email and password as JSON"}, 400
+        address = normalize(args.get("email"))
+        password = args.get("password")
+        data = None
+        if address and isinstance(password, str) and 1 <= len(password) <= 128:
+            data = assigned(address, password)
+        if data is None:
+            error = "Email or mailbox password is incorrect."
+            return ({"error": error} if api else render_template("customer_mail.html", error=error)), 401
+        if api:
+            return {"messages": data, "total": len(data)}
+        return render_template("inbox.html", messages=data, customer=address)
 
     @mail.route("/admin/mailbox", methods=["GET", "POST"])
     def dashboard():
@@ -109,6 +159,51 @@ def register_mailbox(app, db):
             if not secrets.compare_digest(state.encode(), request.form.get("csrf", "").encode()):
                 return "Invalid request", 403
             action = request.form.get("action")
+            if action == "unshare":
+                sql("DELETE FROM gmail_share")
+            address = normalize(request.form.get("email"))
+            if action in ("lookup", "remove", "assign") and not address:
+                return "Enter a valid customer email.", 400
+            if action == "remove":
+                sql("DELETE FROM gmail_customer WHERE address=%s", (address,))
+                return redirect(url_for("mail.dashboard"))
+            if action == "lookup":
+                data = assigned(address)
+                if data is not None:
+                    return render_template("inbox.html", messages=data, lookup=address, csrf=state)
+                row = sql("SELECT address,credential FROM gmail_connection")
+                if not row:
+                    return redirect(url_for("mail.dashboard"))
+                data = fetch(row[1], 20, True, None if address == row[0].lower() else address)
+                return render_template("inbox.html", messages=data, csrf=state, search=address if address != row[0].lower() else "")
+            if action in ("inbox", "share", "assign"):
+                row = sql("SELECT credential FROM gmail_connection")
+                if not row:
+                    return redirect(url_for("mail.dashboard"))
+                search = normalize(request.form.get("search"))
+                data = fetch(row[0], 20, True, search)
+                link = None
+                if action in ("share", "assign"):
+                    ids = set(request.form.getlist("selected"))
+                    chosen = [m for m in data if m["id"] in ids]
+                    if not ids or len(chosen) != len(ids):
+                        return "Selection changed. Refresh the inbox and select messages again.", 400
+                    if action == "assign":
+                        # High entropy service password, independent of the user's Gmail login.
+                        password = secrets.token_urlsafe(18)
+                        snapshot = cipher.encrypt(json.dumps([digest(row[0]), chosen]).encode()).decode()
+                        sql("""INSERT INTO gmail_customer VALUES(%s,1,%s,%s)
+                            ON CONFLICT(address) DO UPDATE SET password_hash=excluded.password_hash,
+                            snapshot=excluded.snapshot""", (address, digest(password), snapshot))
+                        return render_template("inbox.html", messages=chosen, lookup=address,
+                                               issued=password, csrf=state)
+                    token = secrets.token_urlsafe(32)
+                    snapshot = cipher.encrypt(json.dumps([digest(row[0]), chosen]).encode()).decode()
+                    sql("""INSERT INTO gmail_share VALUES(1,%s,%s)
+                        ON CONFLICT(id) DO UPDATE SET token_hash=excluded.token_hash,
+                        snapshot=excluded.snapshot""", (digest(token), snapshot))
+                    link = cfg["REDIRECT_URI"].split("/admin/mailbox")[0] + "/mailbox/shared#" + token
+                return render_template("inbox.html", messages=data, csrf=state, link=link, search=search)
             if action == "connect":
                 return redirect("https://accounts.google.com/o/oauth2/v2/auth?" + urlencode(
                     dict(client_id=cfg["CLIENT_ID"], redirect_uri=cfg["REDIRECT_URI"],
@@ -153,12 +248,33 @@ def register_mailbox(app, db):
         count = request.args.get("num", "10")
         if count not in {str(i) for i in range(1, 21)} or request.args.get("htmlOut","0") not in ("0","1"):
             return {"error": "Use num=1 to 20 and htmlOut=0 or 1"}, 400
-        cfg = settings()
-        refresh = Fernet(cfg["FERNET_KEY"]).decrypt(row[0].encode()).decode()
-        access = exchange(cfg, grant_type="refresh_token", refresh_token=refresh)["access_token"]
-        items = gmail(access, "/messages", labelIds="INBOX", maxResults=count)
-        data = [message(gmail(access, "/messages/" + m["id"], format="full"),
-                        request.args.get("htmlOut") == "1") for m in items.get("messages", [])]
+        data = fetch(row[0], count, request.args.get("htmlOut") == "1")
         return {"messages": data, "total": len(data)}
+
+    @mail.route("/mailbox/shared", methods=["GET", "POST"])
+    def shared():
+        if request.method == "GET":
+            return render_template("inbox.html", landing=True)
+        row = sql("""SELECT snapshot,credential FROM gmail_share
+                  JOIN gmail_connection USING(id) WHERE token_hash=%s""",
+                  (digest(request.form.get("token", "")),))
+        if row:
+            try:
+                raw = Fernet(settings()["FERNET_KEY"]).decrypt(row[0].encode(), ttl=900)
+                owner, selected = json.loads(raw)
+                if owner == digest(row[1]):
+                    return render_template("inbox.html", messages=selected)
+            except InvalidToken:
+                sql("DELETE FROM gmail_share WHERE snapshot=%s", (row[0],))
+        return "This link is invalid, expired or revoked.", 404
+
+    def fetch(credential, count, html, search=None):
+        cfg = settings()
+        refresh = Fernet(cfg["FERNET_KEY"]).decrypt(credential.encode()).decode()
+        access = exchange(cfg, grant_type="refresh_token", refresh_token=refresh)["access_token"]
+        params = {"q": 'to:"' + search + '"'} if search else {}
+        items = gmail(access, "/messages", labelIds="INBOX", maxResults=count, **params)
+        return [message(gmail(access, "/messages/" + m["id"], format="full"), html)
+                for m in items.get("messages", [])]
 
     app.register_blueprint(mail)
